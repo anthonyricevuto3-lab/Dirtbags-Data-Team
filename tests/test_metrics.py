@@ -39,8 +39,9 @@ def sample_trackman_data():
         'extension': [6.2, 6.1, 5.8, 5.9, 6.0],
         'release_height': [5.8, 5.7, 5.6, 5.5, 5.7],
         'release_side': [-2.1, -2.0, -2.2, -2.1, -2.0],
-        'plate_x': [0.5, -1.2, 0.8, 1.1, -0.9],
-        'plate_z': [2.1, 1.8, 1.5, 1.9, 2.0],
+        # Plate location in inches (strike zone is about ±8.5 x 18–42)
+        'plate_x': [0.5, -12.0, 0.8, 1.1, -14.0],
+        'plate_z': [30.0, 20.0, 28.0, 32.0, 16.0],
         'zone': [5, 0, 4, 6, 0],
         'launch_angle': [np.nan, np.nan, 8.5, np.nan, np.nan],
         'exit_velocity': [np.nan, np.nan, 95.2, np.nan, np.nan],
@@ -61,13 +62,54 @@ def test_usage_rate(sample_trackman_data):
 
 def test_strike_rate(sample_trackman_data):
     """Test strike rate calculation."""
-    # Fastball: 2 strikes / 3 pitches = 66.7%
+    # Fastball: StrikeCalled only on pitch 1 of 3 = 33.3%
     fastball_strike_rate = calculate_strike_rate(sample_trackman_data, 'Fastball')
-    assert fastball_strike_rate == pytest.approx(66.67, abs=0.1)
-    
-    # Slider: 2 strikes / 2 pitches = 100%
+    assert fastball_strike_rate == pytest.approx(33.33, abs=0.1)
+
+    # Slider: InPlay + StrikeSwinging both flagged strike = 100%
     slider_strike_rate = calculate_strike_rate(sample_trackman_data, 'Slider')
     assert slider_strike_rate == pytest.approx(100.0)
+
+
+def test_pitch_combination_rank_and_outing_boundary():
+    """A repeatable sequence stays inside the at-bat and is split by hitter hand."""
+    from src.metrics.preview_metrics import combination_summary
+
+    def pitch(outing, hand, kind, call, korbb, x, z, balls, strikes, swing, whiff, ev=None):
+        return {
+            "outing_key": outing,
+            "batter_side": hand,
+            "pitch_type": kind,
+            "pitch_call": call,
+            "KorBB": korbb,
+            "play_result": "Out" if call == "InPlay" else "",
+            "plate_x": x,
+            "plate_z": z,
+            "balls": balls,
+            "strikes": strikes,
+            "swing": swing,
+            "whiff": whiff,
+            "strike": bool(swing or "Called" in call),
+            "exit_velocity": ev,
+        }
+
+    rows = []
+    for outing in ("game-1", "game-2"):
+        rows.append(pitch(outing, "Right", "Fastball", "StrikeCalled", "", 8, 40, 0, 2, False, False))
+        rows.append(pitch(outing, "Right", "Slider", "StrikeSwinging", "Strikeout", -12, 16, 0, 2, True, True))
+    rows.append(pitch("game-2", "Left", "Slider", "StrikeSwinging", "", -10, 40, 0, 0, True, True))
+    rows.append(pitch("game-1", "Right", "Changeup", "BallCalled", "", 0, 30, 0, 0, False, False))
+    table = combination_summary(pd.DataFrame(rows), hand="R", min_uses=2)
+    best = table.iloc[0]
+    assert best["hand"] == "R"
+    assert best["steps"] == "Fastball|up and in;Slider|low and away"
+    assert int(best["uses"]) == 2
+    assert best["count_bucket"] == "ahead"
+    assert best["count_mode"] == "0-2"
+    assert int(best["seen"]) == 0
+    assert best["whiff_pct"] == pytest.approx(100.0)
+    assert best["k_pct"] == pytest.approx(100.0)
+    assert combination_summary(pd.DataFrame(rows), hand="L", min_uses=2).empty
 
 
 def test_whiff_rate(sample_trackman_data):
@@ -83,7 +125,7 @@ def test_whiff_rate(sample_trackman_data):
 
 def test_zone_rate(sample_trackman_data):
     """Test zone rate calculation."""
-    # Fastball: 1 zone pitch / 3 pitches = 33.3%
+    # Fastball: pitch 1 in zone, pitches 2 and 5 outside = 33.3%
     fastball_zone = calculate_zone_rate(sample_trackman_data, 'Fastball')
     assert fastball_zone == pytest.approx(33.33, abs=0.1)
 
@@ -106,5 +148,5 @@ def test_arsenal_summary(sample_trackman_data):
     assert len(summary) == 2  # Fastball and Slider
     assert 'Pitch Type' in summary.columns
     assert 'Usage%' in summary.columns
-    assert 'Velocity AVG' in summary.columns
+    assert 'Velo AVG' in summary.columns
 

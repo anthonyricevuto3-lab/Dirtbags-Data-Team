@@ -38,6 +38,7 @@ ENV/
 .env.*
 !.env.example
 config/team.local.yaml
+config/active_roster.txt
 config/local_config.yaml
 
 # Confidential data — never commit player or game data
@@ -55,6 +56,10 @@ logs/
 *.pdf
 *.json
 !tests/fixtures/*.csv
+
+# Synthetic demo workspace and generated sample PDFs (fixtures stay committed)
+demo/workspace/
+demo/output/
 
 # OS
 .DS_Store

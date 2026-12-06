@@ -193,7 +193,7 @@ class TrackmanSchema:
     }
 
 
-def clean_trackman(df: pd.DataFrame, strict: bool = False) -> pd.DataFrame:
+def clean_trackman(df: pd.DataFrame, strict: bool = False, keep_warmup: bool = False) -> pd.DataFrame:
     """
     Clean and normalize Trackman CSV data to canonical schema.
     
@@ -398,7 +398,8 @@ def clean_trackman(df: pd.DataFrame, strict: bool = False) -> pd.DataFrame:
 
     from .custom_tags import apply_custom_tag_calls, filter_warmup_when_live_present, infer_results_from_batter_change
 
-    df = filter_warmup_when_live_present(df)
+    if not keep_warmup:
+        df = filter_warmup_when_live_present(df)
     df = apply_custom_tag_calls(df)
     if "batter_name" not in df.columns and "batter_id" in df.columns:
         df["batter_name"] = df["batter_id"]

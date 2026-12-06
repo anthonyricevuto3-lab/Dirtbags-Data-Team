@@ -1,7 +1,7 @@
 """
 Game, bullpen, and pitcher profile reports.
 
-Game and bullpen sheets follow the outing layout. Pitcher profiles are two pages.
+Game and bullpen sheets follow the outing layout. Pitcher profiles are three pages.
 """
 
 from __future__ import annotations
@@ -15,7 +15,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.colors import LinearSegmentedColormap
-from matplotlib.patches import Ellipse, Rectangle
+from matplotlib.lines import Line2D
+from matplotlib.patches import Ellipse, Rectangle, Wedge
 import numpy as np
 import pandas as pd
 
@@ -31,6 +32,7 @@ from ..metrics.preview_metrics import (
     mean_plus,
     pa_end_mask,
     plate_appearances,
+    combination_summary,
     prepare_pitches,
     putaway_pct,
     result_counts,
@@ -51,6 +53,17 @@ MUTED = "#B5B5B5"
 CARD = "#141414"
 LINE = "#333333"
 HEAT = LinearSegmentedColormap.from_list("loc", ["#1d4e89", "#f7f7f7", "#e53935"])
+SPRAY_RESULT_COLORS = {
+    "Out": "#8A8A8A",
+    "Single": "#2E7D32",
+    "Double": "#1565C0",
+    "Triple": "#8E24AA",
+    "HomeRun": "#C62828",
+    "Error": "#F5C518",
+    "Other": "#616161",
+}
+FAIR_ANGLE_MIN, FAIR_ANGLE_MAX = -45.0, 45.0
+FENCE_DISTANCE = 400.0
 
 
 def _fmt(value, digits=1, suffix=""):
@@ -343,7 +356,7 @@ def _bullpen_notes(work: pd.DataFrame, grades: dict) -> tuple[str, str]:
     location = (
         f"Location scored {_fmt(grades.get('control_score'), 0)} because "
         f"{_pct(grades.get('competitive_pct'))} of pitches were in the zone, a whiff, or a usual swing-and-miss spot, "
-        f"with {_pct(shadow_pct(work))} shadow and {_pct(heart_pct(work))} heart, and release scored "
+        f"and release scored "
         f"{_fmt(grades.get('release_score'), 0)} with height, side, and extension varying "
         f"{_inches(_spread_ft(work, 'release_height'))}, {_inches(_spread_ft(work, 'release_side'))}, "
         f"and {_inches(_spread_ft(work, 'extension'))} in, against good marks of "
@@ -361,8 +374,14 @@ def _finish_reason(grades: dict) -> str:
     """Same shape as the outing note: the line, then why the finish letter is that letter."""
     letter = str(grades.get("finish_letter") or "—")
     pitches = int(grades.get("finish_pitches") or 0)
-    if letter == "—" or pitches < 3:
+    if pitches <= 0:
         return "No finish grade. There were no two-strike pitches."
+    if letter == "—":
+        pitch_word = "pitch" if pitches == 1 else "pitches"
+        return (
+            f"No finish grade. There were {pitches} two-strike {pitch_word}. "
+            "A finish grade needs at least 3."
+        )
     whiff = _pct(grades.get("finish_whiff"))
     putaway = grades.get("finish_putaway")
     if pd.isna(putaway):
@@ -378,6 +397,48 @@ def _finish_reason(grades: dict) -> str:
             "ending in a strikeout or an out."
         )
     return f"{line} {why}"
+
+
+def _combo_phrase(steps: str) -> str:
+    pieces = []
+    for part in str(steps).split(";"):
+        pitch, _, location = part.partition("|")
+        pieces.append(f"{_short(pitch)} {location}".strip())
+    return " -> ".join(pieces)
+
+
+def _seen_phrase(seen: int) -> str:
+    if seen <= 0:
+        return "to open the at-bat"
+    pitch_word = "pitch" if seen == 1 else "pitches"
+    return f"after the hitter has seen {seen} {pitch_word}"
+
+
+def _describe_combo(row, hand_label: str) -> str:
+    count = str(row["count_mode"] or row["count_bucket"] or "unknown")
+    leverage = str(row["count_bucket"] or "unknown")
+    bits = [
+        f"vs {hand_label}: {_combo_phrase(row['steps'])}",
+        f"{leverage} ({count}), {_seen_phrase(int(row['seen']))}",
+        f"{int(row['uses'])} times",
+        f"{_pct(row['whiff_pct'])} whiff",
+        f"{_pct(row['k_pct'])} K",
+    ]
+    if pd.notna(row["weak_pct"]):
+        bits.append(f"{_pct(row['weak_pct'])} weak")
+    return ". ".join([bits[0], ", ".join(bits[1:])]) + "."
+
+
+def _best_combo_lines(work: pd.DataFrame) -> list[str]:
+    """Best repeatable sequence for each hitter hand in this outing."""
+    lines = []
+    for hand, label in (("R", "RHH"), ("L", "LHH")):
+        ranked = combination_summary(work, hand=hand, min_uses=2)
+        if ranked.empty:
+            lines.append(f"vs {label}: no repeatable combination.")
+        else:
+            lines.append(_describe_combo(ranked.iloc[0], label))
+    return lines
 
 
 def _notes(work: pd.DataFrame, kind: str, grades: dict) -> tuple[str, str]:
@@ -579,10 +640,24 @@ def generate_preview_outing(
     miss = _panel(fig, [0.55, 0.205, 0.41, 0.27])
     _miss_card(miss, work, throws, kind=kind, whiff_spots=whiff_spots)
 
-    table = _panel(fig, [0.04, 0.12, 0.92, 0.075])
+    table = _panel(fig, [0.04, 0.152, 0.92, 0.048])
     _outing_table(table, work, order, kind)
+    if kind == "game":
+        combo = _panel(fig, [0.04, 0.078, 0.92, 0.070])
+        combo.axis("off")
+        combo.text(0.012, 0.92, "BEST COMBINATIONS", color=GOLD, fontsize=7.5, fontweight="bold", va="top", transform=combo.transAxes)
+        for index, line in enumerate(_best_combo_lines(work)):
+            combo.text(
+                0.012,
+                0.68 - index * 0.34,
+                textwrap.fill(line, width=145),
+                color=WHITE,
+                fontsize=7,
+                va="top",
+                transform=combo.transAxes,
+            )
     note_left, note_right = _notes(work, kind, grades)
-    notes = _panel(fig, [0.04, 0.028, 0.92, 0.082])
+    notes = _panel(fig, [0.04, 0.012, 0.92, 0.062])
     notes.text(0.01, 0.72, "FIELD NOTES", color=GOLD, fontsize=8, fontweight="bold", transform=notes.transAxes)
     if kind == "bullpen":
         wrapped = textwrap.fill(f"{note_left} {note_right}", width=100)
@@ -602,6 +677,8 @@ def generate_preview_outing(
         if kind == "bullpen" or len(work) <= 15 or short_outing:
             _pitch_log(pdf, work, name, subtitle, kind)
         _location_page(pdf, work, name, subtitle, kind)
+        if kind == "game":
+            _spray_page(pdf, work, name, subtitle)
 
 
 def _outing_line(work, kind, counts) -> str:
@@ -929,6 +1006,232 @@ def _location_page(pdf, work, name, subtitle, kind: str):
     plt.close(fig)
 
 
+def _bip_rows(work: pd.DataFrame) -> pd.DataFrame:
+    """Batted balls in play with a usable landing angle and distance."""
+    if work is None or work.empty:
+        return pd.DataFrame()
+    call = work["pitch_call"].astype(str).str.lower() if "pitch_call" in work.columns else pd.Series("", index=work.index)
+    result = work["play_result"].astype(str).str.lower() if "play_result" in work.columns else pd.Series("", index=work.index)
+    in_play = call.str.contains("inplay", na=False) | result.isin(
+        {"out", "single", "double", "triple", "homerun", "home run", "error", "fielderschoice", "sacrifice"}
+    )
+    bip = work.loc[in_play].copy()
+    if bip.empty:
+        return bip
+    bearing = pd.to_numeric(bip["bearing"], errors="coerce") if "bearing" in bip.columns else pd.Series(np.nan, index=bip.index)
+    direction = pd.to_numeric(bip["direction"], errors="coerce") if "direction" in bip.columns else pd.Series(np.nan, index=bip.index)
+    spray = pd.to_numeric(bip["spray_angle"], errors="coerce") if "spray_angle" in bip.columns else pd.Series(np.nan, index=bip.index)
+    pos_x = pd.to_numeric(bip["positionat110x"], errors="coerce") if "positionat110x" in bip.columns else pd.Series(np.nan, index=bip.index)
+    pos_y = pd.to_numeric(bip["positionat110y"], errors="coerce") if "positionat110y" in bip.columns else pd.Series(np.nan, index=bip.index)
+    derived = pd.Series(np.degrees(np.arctan2(pos_x, pos_y)), index=bip.index)
+    angle = bearing.where(bearing.notna(), direction)
+    angle = angle.where(angle.notna(), spray)
+    angle = angle.where(angle.notna(), derived)
+    bip["plot_angle"] = pd.to_numeric(angle, errors="coerce")
+    bip["plot_distance"] = pd.to_numeric(bip["distance"], errors="coerce") if "distance" in bip.columns else np.nan
+    fair = bip["plot_angle"].between(FAIR_ANGLE_MIN, FAIR_ANGLE_MAX, inclusive="both")
+    return bip.loc[fair & bip["plot_angle"].notna() & bip["plot_distance"].notna()].copy()
+
+
+def _spray_outcome(row) -> str:
+    result = str(row.get("play_result", "")).lower()
+    if "home" in result:
+        return "HomeRun"
+    if "triple" in result:
+        return "Triple"
+    if "double" in result:
+        return "Double"
+    if "single" in result:
+        return "Single"
+    if "error" in result:
+        return "Error"
+    if result == "out" or "sacrifice" in result or "fielderschoice" in result:
+        return "Out"
+    call = str(row.get("pitch_call", "")).lower()
+    if "inplay" in call:
+        return "Out"
+    return "Other"
+
+
+def _draw_field(ax):
+    """Fair-territory field outline on the black report background."""
+    ax.set_facecolor(CARD)
+    for spine in ax.spines.values():
+        spine.set_color(LINE)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    ax.set_xlim(-1.15, 1.15)
+    ax.set_ylim(-0.08, 1.18)
+    ax.set_aspect("equal")
+    grass = Wedge(
+        (0, 0),
+        1.0,
+        90 - FAIR_ANGLE_MAX,
+        90 - FAIR_ANGLE_MIN,
+        facecolor="#1A3320",
+        edgecolor="none",
+        zorder=0,
+    )
+    ax.add_patch(grass)
+    dirt = Wedge(
+        (0, 0),
+        0.38,
+        90 - FAIR_ANGLE_MAX,
+        90 - FAIR_ANGLE_MIN,
+        facecolor="#3A2E22",
+        edgecolor="none",
+        zorder=1,
+    )
+    ax.add_patch(dirt)
+    warning = Wedge(
+        (0, 0),
+        1.0,
+        90 - FAIR_ANGLE_MAX,
+        90 - FAIR_ANGLE_MIN,
+        width=0.04,
+        facecolor="#4A3A28",
+        edgecolor="none",
+        alpha=0.9,
+        zorder=2,
+    )
+    ax.add_patch(warning)
+    for angle in (FAIR_ANGLE_MIN, 0.0, FAIR_ANGLE_MAX):
+        rad = np.deg2rad(angle)
+        ax.plot(
+            [0, np.sin(rad)],
+            [0, np.cos(rad)],
+            color=GOLD if angle != 0 else LINE,
+            linewidth=1.4 if angle != 0 else 0.7,
+            alpha=0.95 if angle != 0 else 0.7,
+            zorder=3,
+        )
+    fence_angles = np.linspace(FAIR_ANGLE_MIN, FAIR_ANGLE_MAX, 40)
+    ax.plot(
+        np.sin(np.deg2rad(fence_angles)),
+        np.cos(np.deg2rad(fence_angles)),
+        color=GOLD,
+        linewidth=1.2,
+        alpha=0.85,
+        zorder=3,
+    )
+    plate = np.array([[0, 0], [-0.03, -0.03], [0, -0.055], [0.03, -0.03]])
+    ax.add_patch(plt.Polygon(plate, closed=True, facecolor=WHITE, edgecolor=GOLD, linewidth=0.6, zorder=4))
+    for distance, label in ((150, "150"), (300, "300"), (400, "400")):
+        r = distance / FENCE_DISTANCE
+        arc = np.linspace(FAIR_ANGLE_MIN, FAIR_ANGLE_MAX, 30)
+        ax.plot(
+            r * np.sin(np.deg2rad(arc)),
+            r * np.cos(np.deg2rad(arc)),
+            color=LINE,
+            linewidth=0.6,
+            alpha=0.8,
+            zorder=2,
+        )
+        ax.text(0, r + 0.02, label, color=MUTED, fontsize=6.5, ha="center", va="bottom", zorder=4)
+
+
+def _spray_chart(ax, bip: pd.DataFrame, title: str):
+    _draw_field(ax)
+    ax.set_title(title, color=GOLD, fontsize=10, fontweight="bold", loc="left", pad=6)
+    if bip is None or bip.empty:
+        ax.text(0, 0.55, "No batted balls\nwith landing data", color=MUTED, fontsize=9, ha="center", va="center")
+        return
+    outcomes = bip.apply(_spray_outcome, axis=1)
+    angles = pd.to_numeric(bip["plot_angle"], errors="coerce").clip(FAIR_ANGLE_MIN, FAIR_ANGLE_MAX)
+    distances = pd.to_numeric(bip["plot_distance"], errors="coerce").clip(lower=0)
+    radius = np.clip(distances / FENCE_DISTANCE, 0, 1.05)
+    x = radius * np.sin(np.deg2rad(angles))
+    y = radius * np.cos(np.deg2rad(angles))
+    colors = [SPRAY_RESULT_COLORS.get(label, SPRAY_RESULT_COLORS["Other"]) for label in outcomes]
+    sizes = []
+    for _, row in bip.iterrows():
+        ev = pd.to_numeric(row.get("exit_velocity"), errors="coerce")
+        if pd.isna(ev):
+            sizes.append(42)
+        else:
+            sizes.append(float(np.clip(28 + (ev - 70) * 1.1, 28, 90)))
+    ax.scatter(x, y, s=sizes, c=colors, alpha=0.92, edgecolors=WHITE, linewidths=0.45, zorder=5)
+
+
+def _spray_summary(ax, bip: pd.DataFrame):
+    ax.set_facecolor(CARD)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for spine in ax.spines.values():
+        spine.set_color(LINE)
+    ax.text(0.04, 0.86, "SPRAY SUMMARY", color=GOLD, fontsize=9, fontweight="bold", transform=ax.transAxes)
+    if bip is None or bip.empty:
+        ax.text(0.04, 0.45, "No balls in play to chart.", color=MUTED, fontsize=8, transform=ax.transAxes)
+        return
+    angles = pd.to_numeric(bip["plot_angle"], errors="coerce")
+    pull = int((angles < -15).sum())
+    middle = int(((angles >= -15) & (angles <= 15)).sum())
+    oppo = int((angles > 15).sum())
+    total = max(len(bip), 1)
+    outcomes = bip.apply(_spray_outcome, axis=1)
+    hits = int(outcomes.isin(["Single", "Double", "Triple", "HomeRun"]).sum())
+    outs = int((outcomes == "Out").sum())
+    ev = pd.to_numeric(bip["exit_velocity"], errors="coerce") if "exit_velocity" in bip.columns else pd.Series(dtype=float)
+    hard = int((ev >= 95).sum()) if len(ev) else 0
+    lines = [
+        f"BIP  {len(bip)}",
+        f"Hits  {hits}    Outs  {outs}",
+        f"Pull  {100 * pull / total:.0f}%    Mid  {100 * middle / total:.0f}%    Oppo  {100 * oppo / total:.0f}%",
+        f"Avg EV  {_fmt(ev.mean() if len(ev) else np.nan)} mph    95+  {hard}",
+    ]
+    for index, line in enumerate(lines):
+        ax.text(0.04, 0.66 - index * 0.16, line, color=WHITE, fontsize=8.5, transform=ax.transAxes, family="monospace")
+
+
+def _spray_page(pdf, work, name, subtitle):
+    """Dedicated spray-chart page for game reports."""
+    bip = _bip_rows(work)
+    left = _side(bip, "L") if len(bip) else bip
+    right = _side(bip, "R") if len(bip) else bip
+    fig = plt.figure(figsize=(8.5, 11))
+    fig.patch.set_facecolor(BG)
+    fig.text(0.05, 0.96, f"{name.upper()}  ·  SPRAY CHART", color=WHITE, fontsize=13, fontweight="bold")
+    fig.text(
+        0.05,
+        0.935,
+        f"{subtitle}  ·  fair territory  ·  marker size scales with exit velocity",
+        color=GOLD,
+        fontsize=9,
+    )
+    left_ax = fig.add_axes([0.06, 0.34, 0.42, 0.54])
+    right_ax = fig.add_axes([0.52, 0.34, 0.42, 0.54])
+    _spray_chart(left_ax, left, f"vs LHB  ({len(left)})")
+    _spray_chart(right_ax, right, f"vs RHB  ({len(right)})")
+    summary = fig.add_axes([0.06, 0.14, 0.55, 0.16])
+    _spray_summary(summary, bip)
+    legend = fig.add_axes([0.64, 0.14, 0.30, 0.16])
+    legend.set_facecolor(CARD)
+    legend.set_xticks([])
+    legend.set_yticks([])
+    for spine in legend.spines.values():
+        spine.set_color(LINE)
+    legend.text(0.06, 0.82, "OUTCOME", color=GOLD, fontsize=9, fontweight="bold", transform=legend.transAxes)
+    handles = [
+        Line2D([0], [0], marker="o", color="none", markerfacecolor=color, markeredgecolor=WHITE, markersize=8, label=label)
+        for label, color in SPRAY_RESULT_COLORS.items()
+        if label != "Other"
+    ]
+    legend.legend(
+        handles=handles,
+        loc="upper left",
+        bbox_to_anchor=(0.04, 0.72),
+        frameon=False,
+        fontsize=8,
+        labelcolor=WHITE,
+        handletextpad=0.4,
+        borderaxespad=0,
+    )
+    fig.text(0.05, 0.03, "Long Beach State Dirtbags  ·  Trackman", color=MUTED, fontsize=8)
+    _logo(fig)
+    pdf.savefig(fig)
+    plt.close(fig)
+
+
 def _side(work, hand: str) -> pd.DataFrame:
     side = work["batter_side"].str.lower()
     if hand == "L":
@@ -952,6 +1255,7 @@ def generate_preview_profile(
     with PdfPages(path) as pdf:
         _profile_page_one(pdf, work, name, throws, title, date_span)
         _profile_page_two(pdf, work, name, throws)
+        _profile_combinations_page(pdf, work, name)
 
 
 def _profile_page_one(pdf, work, name, throws, title, date_span):
@@ -1120,6 +1424,60 @@ def _split_table(ax, work):
             ]
         )
     _text_table(ax, headers, rows, colors)
+
+
+def _combo_block(ax, ranked: pd.DataFrame):
+    ax.axis("off")
+    if ranked.empty:
+        ax.text(0.03, 0.55, "No sequence repeated for this hand.", color=WHITE, fontsize=9, transform=ax.transAxes)
+        return
+    for index, (_, row) in enumerate(ranked.head(3).iterrows()):
+        y = 0.82 - index * 0.30
+        ax.text(0.03, y, _combo_phrase(row["steps"]), color=GOLD, fontsize=9, fontweight="bold", transform=ax.transAxes)
+        outings = int(row["outings"])
+        outing_word = "outing" if outings == 1 else "outings"
+        extras = []
+        if pd.notna(row["weak_pct"]):
+            extras.append(f"weak {_pct(row['weak_pct'])}")
+        if pd.notna(row["consistency"]):
+            extras.append(f"consistent {_pct(row['consistency'])}")
+        extra = (", " + ", ".join(extras)) if extras else ""
+        detail = (
+            f"{str(row['count_bucket']).capitalize()} ({row['count_mode'] or 'unknown'}), {_seen_phrase(int(row['seen']))}. "
+            f"{int(row['uses'])} times in {outings} {outing_word}. "
+            f"Whiff {_pct(row['whiff_pct'])}, K {_pct(row['k_pct'])}{extra}, score {_fmt(row['score'], 0)}."
+        )
+        ax.text(0.03, y - 0.12, textwrap.fill(detail, width=110), color=WHITE, fontsize=8, transform=ax.transAxes, va="top")
+
+
+def _profile_combinations_page(pdf, work, name):
+    fig = plt.figure(figsize=(8.5, 11))
+    fig.patch.set_facecolor(BG)
+    fig.text(0.04, 0.955, f"{name}  ·  pitch combinations", color=WHITE, fontsize=14, fontweight="bold")
+    fig.text(
+        0.04,
+        0.918,
+        "A combination is 2 to 6 pitches in a row in the same at-bat. It has to repeat, with the same locations,",
+        color=MUTED,
+        fontsize=8,
+    )
+    fig.text(
+        0.04,
+        0.900,
+        "the same count leverage, and the same point in the at-bat. Score uses whiff, strikeout, weak contact under 80 mph, consistency, and count leverage.",
+        color=MUTED,
+        fontsize=8,
+    )
+    right = _panel(fig, [0.04, 0.50, 0.92, 0.37])
+    _title(right, "Best vs right-handed hitters")
+    _combo_block(right, combination_summary(work, hand="R", min_uses=2))
+    left = _panel(fig, [0.04, 0.08, 0.92, 0.37])
+    _title(left, "Best vs left-handed hitters")
+    _combo_block(left, combination_summary(work, hand="L", min_uses=2))
+    fig.text(0.04, 0.03, "Long Beach State Dirtbags  ·  Trackman", color=MUTED, fontsize=8)
+    _logo(fig)
+    pdf.savefig(fig)
+    plt.close(fig)
 
 
 def _profile_page_two(pdf, work, name, throws):

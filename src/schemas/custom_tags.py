@@ -2,7 +2,8 @@
 Parse Trackman CustomTags into pitch call, contact, and plate-appearance result.
 
 PitchSession rows marked Warmup are dropped only when the same file also
-contains Live pitches, so a warmup-only bullpen file is left intact.
+contains Live pitches, so a warmup-only file is left intact. Bullpen exports
+keep the warmup pitches.
 """
 
 from __future__ import annotations
@@ -17,6 +18,21 @@ def _tag_set(value) -> set[str]:
     if not text or text.lower() in {"nan", "none"}:
         return set()
     return {part.strip() for part in text.split("|") if part.strip()}
+
+
+def is_bullpen_export(df: pd.DataFrame, filename: str = "") -> bool:
+    """True for a bullpen or live-BP export. Intrasquad games stay games."""
+    name = str(filename).lower()
+    if "livebppitching_2026-10-15" in name or "livebppitching_2026-10-23" in name:
+        return False
+    if "intrasquad" in name or " is." in name or " vs" in name:
+        return False
+    for column in ("PracticeType", "practice_type"):
+        if column in df.columns:
+            blob = " ".join(df[column].dropna().astype(str).str.lower().unique())
+            if any(token in blob for token in ("livebp", "bullpen", "pitching")):
+                return True
+    return any(token in name for token in ("livebp", "bullpen", "pitching_"))
 
 
 def filter_warmup_when_live_present(df: pd.DataFrame) -> pd.DataFrame:

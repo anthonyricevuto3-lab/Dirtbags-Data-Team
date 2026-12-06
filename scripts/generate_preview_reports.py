@@ -36,20 +36,35 @@ def _outing_date(df: pd.DataFrame, metadata: dict) -> str:
     return "undated"
 
 
+def _no_inning_intrasquad(source: str) -> bool:
+    """Live BP export that is an intrasquad with hitters and no inning column."""
+    name = Path(str(source)).name.lower()
+    return "livebppitching_2026-10-15" in name or "livebppitching_2026-10-23" in name
+
+
 def _kind(df: pd.DataFrame, source: str) -> str:
     name = Path(source).name.lower()
-    if "intrasquad" in name or " is." in name or " vs" in name:
+    if _no_inning_intrasquad(source) or "intrasquad" in name or " is." in name or " vs" in name:
         return "game"
     return classify_session(df, source)
 
 
 def _subtitle(kind: str, source: str, outing_date: str) -> str:
     stem = Path(source).stem
-    if "intrasquad" in stem.lower() or re.search(r"\bis\b", stem, flags=re.I):
+    if _no_inning_intrasquad(source) or "intrasquad" in stem.lower() or re.search(r"\bis\b", stem, flags=re.I):
         return f"Intrasquad {outing_date}"
     if kind == "bullpen":
         return f"Bullpen {outing_date}"
     return f"Game {outing_date}"
+
+
+def _clear_innings(df: pd.DataFrame) -> pd.DataFrame:
+    """Keep the pitches, but do not invent innings from outs."""
+    work = df.copy()
+    for column in ("inning", "outs", "outs_on_play"):
+        if column in work.columns:
+            work[column] = pd.NA
+    return work
 
 
 def _attach_approach(df: pd.DataFrame, source_path: str, pitcher: str) -> pd.DataFrame:
@@ -135,11 +150,21 @@ def _combine(frames: list[pd.DataFrame]) -> pd.DataFrame:
     return pd.concat(usable, ignore_index=True)
 
 
+def _base_dir() -> Path:
+    """Repo root, or an isolated demo workspace via --base PATH."""
+    if "--base" in sys.argv:
+        index = sys.argv.index("--base")
+        if index + 1 >= len(sys.argv):
+            raise SystemExit("Usage: generate_preview_reports.py --base PATH")
+        return Path(sys.argv[index + 1]).resolve()
+    return Path(__file__).parent.parent
+
+
 def main():
     bullpens_only = "--bullpens" in sys.argv
     games_only = "--games" in sys.argv
     profiles_only = "--profiles" in sys.argv
-    base = Path(__file__).parent.parent
+    base = _base_dir()
     profiles = base / "PlayerProfiles"
     outing_frames = []
     players = []
@@ -160,6 +185,8 @@ def main():
             source = meta.get("source_path") or ""
             pitcher = meta.get("player_id") or payload.get("player_id") or ""
             frame = _attach_approach(frame, source, str(pitcher))
+            if _no_inning_intrasquad(source):
+                frame = _clear_innings(frame)
             loaded.append((path, frame, meta))
             outing_frames.append(frame)
         if loaded:
@@ -238,7 +265,12 @@ def main():
                 selected = [(frame, meta) for _, frame, meta in ordered if _in_season_outing(frame, meta)]
             else:
                 selected = [(frame, meta) for _, frame, meta in ordered if _in_window(meta, start, end)]
-            chosen = _combine([frame for frame, _ in selected])
+            tagged = []
+            for index, (frame, meta) in enumerate(selected):
+                stamped = frame.copy()
+                stamped["outing_key"] = meta.get("source_file") or meta.get("source_path") or f"outing-{index}"
+                tagged.append(stamped)
+            chosen = _combine(tagged)
             if chosen.empty:
                 continue
             dates = [_outing_date(frame, meta) for frame, meta in selected]

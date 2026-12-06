@@ -9,6 +9,7 @@ import re
 from datetime import datetime
 
 from ..schemas import clean_trackman
+from ..schemas.custom_tags import is_bullpen_export
 from .paths import ensure_player_dir, split_player_dir_name
 from .player_profile import PlayerProfile, load_player_profile, save_player_profile
 from .roster import get_roster_entry
@@ -134,7 +135,11 @@ class ProfileManager:
         try:
             # Load and clean data
             df_raw = pd.read_csv(csv_path, low_memory=False)
-            df = clean_trackman(df_raw, strict=False)
+            df = clean_trackman(
+                df_raw,
+                strict=False,
+                keep_warmup=is_bullpen_export(df_raw, csv_path.name),
+            )
             
             if len(df) == 0:
                 return {

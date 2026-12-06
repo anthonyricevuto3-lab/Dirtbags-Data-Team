@@ -54,6 +54,24 @@ For local use:
 2. Copy `.env.example` → `.env` for API credentials (if using bullpen import)
 3. Place Trackman CSVs in `Trackman CSVs/` (gitignored)
 
+### Synthetic demo (no real Trackman data)
+
+Prove the report pipeline with fictional players only (`Benny Rodriguez`, `Pablo Sanchez`):
+
+```bash
+pip install -r requirements.txt
+python scripts/run_demo.py
+```
+
+That script:
+
+- Uses only `tests/fixtures/*.csv` and `config/team.example.yaml`
+- Writes an isolated workspace under `demo/workspace/` (gitignored)
+- Copies sample PDFs to `demo/output/` (gitignored)
+- Never reads real `Trackman CSVs/`, `PlayerProfiles/`, `team.local.yaml`, or `active_roster.txt`
+
+On GitHub, the **Synthetic demo** Action runs the same script and uploads the PDFs as workflow artifacts (`Actions` → latest run → `dirtbags-synthetic-demo-pdfs`).
+
 ## Quick Start
 
 ### 🌐 Web Interface (Recommended - Easiest to Use)

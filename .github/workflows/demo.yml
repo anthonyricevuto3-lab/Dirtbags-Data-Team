@@ -1,0 +1,48 @@
+name: Synthetic demo
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run unit tests
+        run: pytest tests/ -q
+
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run synthetic demo
+        env:
+          DIRTBAGS_DEMO: "1"
+          PYTHONUNBUFFERED: "1"
+        run: python scripts/run_demo.py
+      - name: Confirm PDFs were written
+        run: |
+          count=$(find demo/output -name '*.pdf' | wc -l)
+          echo "Demo PDFs: $count"
+          test "$count" -gt 0
+      - name: Upload demo PDFs
+        uses: actions/upload-artifact@v4
+        with:
+          name: dirtbags-synthetic-demo-pdfs
+          path: demo/output/*.pdf
+          if-no-files-found: error
+          retention-days: 14

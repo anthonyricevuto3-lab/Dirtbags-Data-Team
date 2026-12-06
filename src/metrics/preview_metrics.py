@@ -10,8 +10,8 @@ batted-ball weights. It is not MLB's private xwOBA model.
 Outing grade (games): strike rate, whiff rate, strikeouts minus walks per
 plate appearance, and hard-hit rate.
 Finish grade: two-strike whiff rate and two-strike put-away rate.
-Bullpen grade: 65% stuff, 25% control, 10% release. Control is the in-zone
-rate (used as the strike rate), the shadow rate, and the heart rate.
+Bullpen grade: 65% stuff, 25% location, 10% release. Location is the
+competitive-pitch rate only.
 Stuff is Stuff+. Release is how steady release height, release side, and
 extension are.
 
@@ -556,16 +556,20 @@ def putaway_pct(work: pd.DataFrame) -> float:
     return pct(int(putaway.sum()), len(ends))
 
 
-def finish_grade(work: pd.DataFrame) -> dict:
+def finish_grade(work: pd.DataFrame, intrasquad: bool = False) -> dict:
     """
     Separate from the outing grade. Two-strike whiff rate scores 0 at 10% and
     100 at 40%. Put-away rate scores 0 at 30% and 100 at 80%. The finish
     letter is the average of those two scores.
+
+    A game needs 3 two-strike pitches. An intrasquad is graded on however
+    many two-strike pitches were thrown.
     """
     late = two_strike(work)
     whiff = whiff_pct(late) if len(late) else np.nan
     putaway = putaway_pct(work)
-    if len(late) < 3:
+    minimum = 1 if intrasquad else 3
+    if len(late) < minimum:
         score = np.nan
     else:
         score = _average([_scale_high(whiff, 10, 40), _scale_high(putaway, 30, 80)])
@@ -672,22 +676,18 @@ def _far_miss_count(work: pd.DataFrame) -> int:
 
 def bullpen_grade(work: pd.DataFrame, throws: str = "", whiff_spots: dict | None = None) -> dict:
     """
-    65% stuff, 25% control, 10% release.
+    65% stuff, 25% location, 10% release.
 
-    Control counts a pitch in the zone, a swing and miss, or a pitch in that
-    pitch type's usual swing-and-miss location. More shadow and less heart
-    score higher. Stuff+ of 100 scores 80. Release scores the standard
-    deviation of height, side, and extension. Height scores 100 at 1.2 inches,
-    side at 1.4 inches, and extension at 1.8 inches. Each scores 0 at 3.6 inches.
+    Location is the competitive-pitch rate only: in the zone, a swing and miss,
+    or a pitch in that pitch type's usual swing-and-miss location. That rate
+    scores 0 at 20% and 100 at 70%. Strike rate, heart rate, and shadow rate
+    are not part of the score. Stuff+ of 100 scores 80. Release scores the
+    standard deviation of height, side, and extension. Height scores 100 at
+    1.2 inches, side at 1.4 inches, and extension at 1.8 inches. Each scores
+    0 at 3.6 inches.
     """
     competitive = competitive_pct(work, throws, whiff_spots)
-    control = _average(
-        [
-            _scale_high(competitive, 40, 70),
-            _scale_high(shadow_pct(work), 15, 45),
-            _scale_low(heart_pct(work), 8, 35),
-        ]
-    )
+    control = _scale_high(competitive, 20, 70)
     stuff = mean_plus(work, "stuff_plus") if "stuff_plus" in work.columns else np.nan
     stuff_score = _plus_score(stuff)
     poor_ft = RELEASE_POOR_INCHES / 12.0
@@ -1232,6 +1232,10 @@ def game_grade(work: pd.DataFrame, intrasquad: bool = False, game: pd.DataFrame 
     adjust = ""
     if not base and intrasquad:
         blended = _average([adjusted, _plus_score(stuff), _plus_score(location)])
+        # Stuff+ and Location+ can raise a no-run intrasquad. They do not pull
+        # a good results score down into a lower letter.
+        if pd.notna(adjusted) and pd.notna(blended):
+            blended = max(blended, adjusted)
         letter = letter_grade(blended)
     elif not base:
         letter = letter_grade(adjusted)
@@ -1253,7 +1257,7 @@ def game_grade(work: pd.DataFrame, intrasquad: bool = False, game: pd.DataFrame 
         "intrasquad": intrasquad and not base,
         "stuff_plus": stuff,
         "location_plus": location,
-        **finish_grade(work),
+        **finish_grade(work, intrasquad=intrasquad),
         "runs_score": runs,
         "innings_score": innings,
         "other_score": other,
@@ -1287,6 +1291,228 @@ def xwoba_value(work: pd.DataFrame) -> float:
     if pas.empty:
         return np.nan
     return float(pas["xwoba_weight"].mean())
+
+
+WEAK_CONTACT_EV = 80.0
+
+
+def _outing_keys(work: pd.DataFrame) -> pd.Series:
+    """Separate games so a sequence cannot cross from one outing into the next."""
+    if "outing_key" in work.columns:
+        return work["outing_key"].astype(str)
+    if "date" in work.columns:
+        dates = work["date"].astype(str)
+        if dates.replace({"nan": pd.NA, "None": pd.NA, "": pd.NA}).nunique(dropna=True) > 1:
+            return dates
+    return pd.Series("outing", index=work.index)
+
+
+def _batter_hand(value) -> str:
+    text = str(value).strip().upper()
+    if text.startswith("L"):
+        return "L"
+    if text.startswith("R"):
+        return "R"
+    return ""
+
+
+def _location_phrase(plate_x, plate_z, hand: str) -> str:
+    """Location from the hitter's view: up and in, low and away, and so on."""
+    x = pd.to_numeric(plate_x, errors="coerce")
+    z = pd.to_numeric(plate_z, errors="coerce")
+    if pd.isna(x) or pd.isna(z) or hand not in {"L", "R"}:
+        return ""
+    if z >= 36:
+        vertical = "up"
+    elif z <= 24:
+        vertical = "low"
+    else:
+        vertical = "middle"
+    inside = float(x) if hand == "R" else -float(x)
+    if inside >= 3:
+        horizontal = "in"
+    elif inside <= -3:
+        horizontal = "away"
+    else:
+        horizontal = "middle"
+    if vertical == "middle" and horizontal == "middle":
+        return "middle"
+    if vertical == "middle":
+        return horizontal
+    if horizontal == "middle":
+        return vertical
+    return f"{vertical} and {horizontal}"
+
+
+def _count_bucket(balls, strikes) -> str:
+    balls = pd.to_numeric(balls, errors="coerce")
+    strikes = pd.to_numeric(strikes, errors="coerce")
+    if pd.isna(balls) or pd.isna(strikes):
+        return ""
+    if int(strikes) > int(balls):
+        return "ahead"
+    if int(strikes) == int(balls):
+        return "even"
+    return "behind"
+
+
+def _count_leverage(balls, strikes) -> float:
+    """100 when the pitcher is ahead in the count, lower when the hitter is ahead."""
+    balls = pd.to_numeric(balls, errors="coerce")
+    strikes = pd.to_numeric(strikes, errors="coerce")
+    if pd.isna(balls) or pd.isna(strikes):
+        return np.nan
+    gap = int(strikes) - int(balls)
+    return float(np.clip(50 + gap * 25, 0, 100))
+
+
+def _seen_bucket(pitch_number: int) -> str:
+    seen = pitch_number - 1
+    if seen <= 0:
+        return "opening"
+    if seen <= 2:
+        return "early"
+    return "deep"
+
+
+def _plate_appearance_pitches(work: pd.DataFrame) -> list[list[dict]]:
+    """Pitches of each at-bat, split so a sequence cannot cross games."""
+    prepared = work if "swing_flag" in work.columns else prepare_pitches(work)
+    if prepared.empty or "pitch_type" not in prepared.columns:
+        return []
+    appearances = []
+    for key, group in prepared.groupby(_outing_keys(prepared), sort=False):
+        current: list[dict] = []
+        for idx, row in group.iterrows():
+            pitch = _pitch_key(row.get("pitch_type"))
+            hand = _batter_hand(row.get("batter_side"))
+            if pitch and hand:
+                call = str(row.get("pitch_call", "")).lower()
+                korbb = str(row.get("KorBB", "")).lower()
+                ev = pd.to_numeric(row.get("exit_velocity"), errors="coerce")
+                in_play = "inplay" in call
+                current.append(
+                    {
+                        "outing_key": key,
+                        "hand": hand,
+                        "pitch_number": len(current) + 1,
+                        "pitch": pitch,
+                        "location": _location_phrase(row.get("plate_x"), row.get("plate_z"), hand),
+                        "balls": pd.to_numeric(row.get("balls"), errors="coerce"),
+                        "strikes": pd.to_numeric(row.get("strikes"), errors="coerce"),
+                        "swing": bool(row.get("swing_flag")),
+                        "whiff": bool(row.get("whiff_flag")),
+                        "strikeout": "strikeout" in korbb,
+                        "weak": bool(in_play and pd.notna(ev) and float(ev) < WEAK_CONTACT_EV),
+                        "measured_bip": bool(in_play and pd.notna(ev)),
+                    }
+                )
+            if pitch and bool(pa_end_mask(group.loc[[idx]]).iloc[0]):
+                if len(current) >= 2:
+                    appearances.append(current)
+                current = []
+        if len(current) >= 2:
+            appearances.append(current)
+    return appearances
+
+
+def _sequence_rows(work: pd.DataFrame) -> list[dict]:
+    """Every 2-to-6 pitch stretch inside an at-bat that has a location on each pitch."""
+    rows = []
+    for appearance in _plate_appearance_pitches(work):
+        last = min(6, len(appearance))
+        for length in range(2, last + 1):
+            for start in range(0, len(appearance) - length + 1):
+                window = appearance[start : start + length]
+                if any(not pitch["location"] for pitch in window):
+                    continue
+                first = window[0]
+                rows.append(
+                    {
+                        "outing_key": first["outing_key"],
+                        "hand": first["hand"],
+                        "length": length,
+                        "steps": ";".join(f"{pitch['pitch']}|{pitch['location']}" for pitch in window),
+                        "count_bucket": _count_bucket(first["balls"], first["strikes"]),
+                        "count_label": (
+                            f"{int(first['balls'])}-{int(first['strikes'])}"
+                            if pd.notna(first["balls"]) and pd.notna(first["strikes"])
+                            else ""
+                        ),
+                        "seen_bucket": _seen_bucket(int(first["pitch_number"])),
+                        "seen": int(first["pitch_number"]) - 1,
+                        "leverage": _count_leverage(first["balls"], first["strikes"]),
+                        "swings": int(sum(pitch["swing"] for pitch in window)),
+                        "whiffs": int(sum(pitch["whiff"] for pitch in window)),
+                        "strikeout": any(pitch["strikeout"] for pitch in window),
+                        "weak": int(sum(pitch["weak"] for pitch in window)),
+                        "measured_bip": int(sum(pitch["measured_bip"] for pitch in window)),
+                        "success": any(pitch["whiff"] or pitch["strikeout"] or pitch["weak"] for pitch in window),
+                    }
+                )
+    return rows
+
+
+def combination_summary(work: pd.DataFrame, hand: str = "", min_uses: int = 2) -> pd.DataFrame:
+    """
+    Rank repeatable at-bat sequences of 2 to 6 pitches.
+
+    A sequence matches only for the same hitter hand, the same locations, the
+    same count leverage, and the same point in the at-bat. Whiff rate, strikeout
+    rate, weak contact under 80 mph, consistency across outings, and count
+    leverage make the score. One outing leaves consistency blank.
+    """
+    rows = _sequence_rows(work)
+    if hand:
+        rows = [row for row in rows if row["hand"] == hand]
+    if not rows:
+        return pd.DataFrame()
+    frame = pd.DataFrame(rows)
+    keys = ["hand", "steps", "count_bucket", "seen_bucket"]
+    records = []
+    for key, group in frame.groupby(keys, sort=False):
+        uses = int(len(group))
+        swings = int(group["swings"].sum())
+        bip = int(group["measured_bip"].sum())
+        whiff_rate = pct(int(group["whiffs"].sum()), swings) if swings else np.nan
+        k_rate = pct(int(group["strikeout"].sum()), uses)
+        weak_rate = pct(int(group["weak"].sum()), bip) if bip else np.nan
+        successes = []
+        for _, outing in group.groupby("outing_key", sort=False):
+            successes.append(bool(outing["success"].any()))
+        consistency = pct(sum(successes), len(successes)) if len(successes) >= 2 else np.nan
+        leverage = float(group["leverage"].mean()) if group["leverage"].notna().any() else np.nan
+        parts = [value for value in (whiff_rate, k_rate, weak_rate, consistency, leverage) if pd.notna(value)]
+        counts = group.loc[group["count_label"] != "", "count_label"]
+        count_mode = counts.mode().iloc[0] if len(counts) else ""
+        records.append(
+            {
+                "hand": key[0],
+                "steps": key[1],
+                "count_bucket": key[2],
+                "seen_bucket": key[3],
+                "length": int(group["length"].iloc[0]),
+                "count_mode": count_mode,
+                "seen": int(round(float(group["seen"].median()))),
+                "uses": uses,
+                "outings": int(group["outing_key"].nunique()),
+                "whiff_pct": whiff_rate,
+                "k_pct": k_rate,
+                "weak_pct": weak_rate,
+                "consistency": consistency,
+                "leverage": leverage,
+                "score": float(np.mean(parts)) if parts else np.nan,
+            }
+        )
+    table = pd.DataFrame(records)
+    table = table[table["uses"] >= min_uses]
+    if table.empty:
+        return table
+    return table.sort_values(
+        ["score", "uses", "length"],
+        ascending=[False, False, False],
+        kind="mergesort",
+    ).reset_index(drop=True)
 
 
 def result_counts(work: pd.DataFrame) -> dict:

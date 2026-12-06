@@ -1,40 +1,42 @@
 # Example team configuration (fictional players — safe for public repos).
 # Copy to team.local.yaml and customize for your deployment (team.local.yaml is gitignored).
+# For real deployments, prefer config/active_roster.txt (Last_First profile folder names).
+# When that file exists, it is the allowlist used when parsing Trackman CSVs.
 
 allowed_players:
-  - first: Alex
-    last: Rivera
-  - first: Jordan
-    last: Chen
+  - first: Benny
+    last: Rodriguez
+  - first: Pablo
+    last: Sanchez
 
 skip_players:
   - first: Test
     last: Placeholder
 
 master_pitcher_splits:
-  - first: Alex
-    last: Rivera
-  - first: Jordan
-    last: Chen
+  - first: Benny
+    last: Rodriguez
+  - first: Pablo
+    last: Sanchez
 
 master_hit_outcome:
-  - first: Alex
-    last: Rivera
-  - first: Jordan
-    last: Chen
+  - first: Benny
+    last: Rodriguez
+  - first: Pablo
+    last: Sanchez
 
 skip_pitchers_for_reports: []
 
 display_name_overrides: {}
 
 roster:
-  - first: Alex
-    last: Rivera
+  - first: Benny
+    last: Rodriguez
     position: P
     bats: R
     throws: R
-  - first: Jordan
-    last: Chen
+  - first: Pablo
+    last: Sanchez
     position: P
     bats: L
     throws: L
@@ -42,5 +44,5 @@ roster:
 # Map normalized name keys (first+last, alphanumeric only) to a pitch-grouping style.
 # Available styles are defined in src/reports/pitch_grouping.py
 pitch_grouping:
-  alexrivera: multi_fastball_sinker_slider
-  jordanchen: slider_to_2seam
+  bennyrodriguez: multi_fastball_sinker_slider
+  pablosanchez: slider_to_2seam

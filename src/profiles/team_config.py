@@ -7,13 +7,22 @@ Local deployments copy it to config/team.local.yaml (gitignored) with real names
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import yaml
 
+from .paths import split_player_dir_name
+
 _CONFIG_DIR = Path(__file__).resolve().parent.parent.parent / "config"
+_ACTIVE_ROSTER_PATH = _CONFIG_DIR / "active_roster.txt"
+
+
+def demo_mode() -> bool:
+    """True for the public synthetic demo. Ignores local roster files."""
+    return os.environ.get("DIRTBAGS_DEMO", "").strip().lower() in {"1", "true", "yes"}
 
 
 def _normalize_name_key(first: str, last: str) -> str:
@@ -22,9 +31,12 @@ def _normalize_name_key(first: str, last: str) -> str:
 
 @lru_cache(maxsize=1)
 def load_team_config() -> dict:
-    local_path = _CONFIG_DIR / "team.local.yaml"
     example_path = _CONFIG_DIR / "team.example.yaml"
-    path = local_path if local_path.exists() else example_path
+    local_path = _CONFIG_DIR / "team.local.yaml"
+    if demo_mode():
+        path = example_path
+    else:
+        path = local_path if local_path.exists() else example_path
     if not path.exists():
         return {}
     with open(path, encoding="utf-8") as f:
@@ -32,11 +44,37 @@ def load_team_config() -> dict:
     return data
 
 
+@lru_cache(maxsize=1)
+def load_active_roster() -> List[Tuple[str, str]]:
+    """Load (first, last) pairs from config/active_roster.txt (Last_First lines)."""
+    if demo_mode() or not _ACTIVE_ROSTER_PATH.exists():
+        return []
+    players: List[Tuple[str, str]] = []
+    for raw in _ACTIVE_ROSTER_PATH.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parsed = split_player_dir_name(line)
+        if parsed:
+            players.append(parsed)
+    return players
+
+
+def clear_team_config_cache() -> None:
+    """Drop cached roster/config after toggling DIRTBAGS_DEMO."""
+    load_team_config.cache_clear()
+    load_active_roster.cache_clear()
+
+
 def get_allowed_players() -> List[Tuple[str, str]]:
+    # Prefer the active roster text file so only current profile folders are updated.
+    # Demo mode always uses team.example.yaml allowed_players.
+    roster = load_active_roster()
+    if roster:
+        return list(roster)
     cfg = load_team_config()
     players = cfg.get("allowed_players") or []
     return [(p["first"], p["last"]) for p in players if p.get("first") and p.get("last")]
-
 
 def get_skip_players() -> set:
     cfg = load_team_config()
@@ -46,14 +84,18 @@ def get_skip_players() -> set:
 
 def get_master_pitcher_splits_players() -> List[Tuple[str, str]]:
     cfg = load_team_config()
-    players = cfg.get("master_pitcher_splits") or cfg.get("allowed_players") or []
-    return [(p["first"], p["last"]) for p in players if p.get("first") and p.get("last")]
+    players = cfg.get("master_pitcher_splits")
+    if players:
+        return [(p["first"], p["last"]) for p in players if p.get("first") and p.get("last")]
+    return get_allowed_players()
 
 
 def get_master_hit_outcome_players() -> List[Tuple[str, str]]:
     cfg = load_team_config()
-    players = cfg.get("master_hit_outcome") or cfg.get("allowed_players") or []
-    return [(p["first"], p["last"]) for p in players if p.get("first") and p.get("last")]
+    players = cfg.get("master_hit_outcome")
+    if players:
+        return [(p["first"], p["last"]) for p in players if p.get("first") and p.get("last")]
+    return get_allowed_players()
 
 
 def get_skip_pitchers_for_reports() -> set:
