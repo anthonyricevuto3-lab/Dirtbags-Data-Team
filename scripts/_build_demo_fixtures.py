@@ -159,8 +159,21 @@ def _gauss(mean: float, std: float, ndigits: int = 1) -> float:
     return round(RNG.gauss(mean, std), ndigits)
 
 
-def _pick_type(arsenal: dict[str, dict]) -> str:
+# Graph / metric floors used by preview reports:
+# Stuff+ needs >=8 per pitch type; location panels hide below 5;
+# movement ellipses need >=3; finish grade needs >=3 two-strike pitches;
+# combo tables need repeated multi-pitch PAs vs both hands.
+MIN_PER_TYPE = 14
+MIN_BIP_PER_HAND = 8
+MIN_TWO_STRIKE = 14
+
+
+def _pick_type(arsenal: dict[str, dict], type_counts: dict[str, int] | None = None) -> str:
     names = list(arsenal)
+    if type_counts is not None:
+        short = [name for name in names if type_counts.get(name, 0) < MIN_PER_TYPE]
+        if short:
+            return RNG.choice(short)
     weights = [arsenal[n]["weight"] for n in names]
     return RNG.choices(names, weights=weights, k=1)[0]
 
@@ -203,7 +216,7 @@ def _batted_ball() -> dict:
     # Outcome mix after contact
     result = RNG.choices(
         ["Out", "Single", "Double", "Error", "HomeRun"],
-        weights=[0.62, 0.22, 0.08, 0.04, 0.04],
+        weights=[0.72, 0.16, 0.06, 0.03, 0.03],
         k=1,
     )[0]
     if hit == "Popup":
@@ -227,22 +240,33 @@ def _batted_ball() -> dict:
     }
 
 
-def _choose_call(balls: int, strikes: int) -> tuple[str, str, dict | None]:
+def _choose_call(
+    balls: int,
+    strikes: int,
+    *,
+    force_bip: bool = False,
+    prefer_extend: bool = False,
+) -> tuple[str, str, dict | None]:
     """Return PitchCall, KorBB, optional batted-ball dict."""
+    if force_bip:
+        return "InPlay", "", _batted_ball()
     roll = RNG.random()
-    if strikes == 2 and roll < 0.28:
+    if prefer_extend and strikes < 2 and balls < 3:
+        # Advance strikes so finish / 2K panels populate, while keeping PAs long enough for combos.
+        return RNG.choice(["StrikeCalled", "StrikeSwinging", "FoulBallNotFieldable"]), "", None
+    if strikes == 2 and roll < 0.32:
         return "StrikeSwinging", "Strikeout", None
-    if strikes == 2 and roll < 0.42:
+    if strikes == 2 and roll < 0.55:
         return "FoulBallNotFieldable", "", None
-    if balls == 3 and roll < 0.35:
+    if balls == 3 and roll < 0.30:
         return "BallCalled", "Walk", None
     if roll < 0.22:
         return "StrikeCalled", "", None
-    if roll < 0.40:
+    if roll < 0.38:
         return "BallCalled", "", None
     if roll < 0.52:
         return "StrikeSwinging", "", None
-    if roll < 0.68:
+    if roll < 0.66:
         return "FoulBallNotFieldable", "", None
     return "InPlay", "", _batted_ball()
 
@@ -381,11 +405,28 @@ def build_game(
     pa = 1
     pitchof = 1
     batter_i = 1
+    type_counts = {name: 0 for name in profile["arsenal"]}
+    bip_by_hand = {"Left": 0, "Right": 0}
+    two_strike = 0
     while n <= n_pitches:
-        side = "Left" if batter_i % 3 == 0 else "Right"
+        # ~40% LHH so both spray / combo / platoon panels fill.
+        side = "Left" if (batter_i % 5 in {0, 2} or bip_by_hand["Left"] < MIN_BIP_PER_HAND) and not (
+            bip_by_hand["Right"] < MIN_BIP_PER_HAND and batter_i % 2 == 0
+        ) else "Right"
+        if bip_by_hand["Left"] < MIN_BIP_PER_HAND and bip_by_hand["Right"] >= MIN_BIP_PER_HAND:
+            side = "Left"
+        elif bip_by_hand["Right"] < MIN_BIP_PER_HAND and bip_by_hand["Left"] >= MIN_BIP_PER_HAND:
+            side = "Right"
         batter = f"Visitor, {batter_i}" if tb == "Top" else f"Opp, {batter_i}"
-        ptype = _pick_type(profile["arsenal"])
-        call, korbb, bip = _choose_call(balls, strikes)
+        ptype = _pick_type(profile["arsenal"], type_counts)
+        need_bip = bip_by_hand[side] < MIN_BIP_PER_HAND and pitchof >= 2
+        prefer_extend = pitchof < 3 or two_strike < MIN_TWO_STRIKE
+        call, korbb, bip = _choose_call(
+            balls,
+            strikes,
+            force_bip=need_bip and strikes >= 1,
+            prefer_extend=prefer_extend and not need_bip,
+        )
         kwargs: dict = {
             "n": n,
             "date": date,
@@ -403,7 +444,7 @@ def build_game(
             "game": game,
             "pa": pa,
             "pitchof": pitchof,
-            "time": f"{14 + (n // 20):02d}:{(n * 7) % 60:02d}:{(n * 13) % 60:02d}.00",
+            "time": f"{14 + (n // 25):02d}:{(n * 7) % 60:02d}:{(n * 13) % 60:02d}.00",
         }
         if bip:
             kwargs.update(
@@ -417,10 +458,9 @@ def build_game(
                 direction=bip["direction"],
                 bearing=bip["bearing"],
             )
-            if korbb == "" and bip["result"] == "Out":
+            bip_by_hand[side] += 1
+            if bip["result"] == "Out":
                 outs = min(outs + 1, 3)
-            elif korbb == "Strikeout":
-                pass
         if korbb == "Strikeout":
             kwargs["outs_on"] = 1
             outs = min(outs + 1, 3)
@@ -428,10 +468,11 @@ def build_game(
             kwargs["result"] = "Walk"
             kwargs["outs_on"] = 0
         rows.append(pitch(**kwargs))
+        type_counts[ptype] += 1
+        if strikes >= 2:
+            two_strike += 1
         balls, strikes, ended = _advance_count(balls, strikes, call, korbb)
         if ended:
-            if korbb == "Strikeout" or (bip and bip["result"] == "Out"):
-                pass  # outs already applied
             pa += 1
             pitchof = 1
             batter_i += 1
@@ -447,14 +488,14 @@ def build_game(
     return rows
 
 
-def build_bullpen(profile: dict, *, date: str, game: str) -> list[dict]:
+def build_bullpen(profile: dict, *, date: str, game: str, n_live: int = 55) -> list[dict]:
     rows: list[dict] = []
     n = 1
-    # Warmup: mostly FB, tighter-ish but still noisy
-    for i in range(8):
-        ptype = "Fastball" if i < 6 else _pick_type(profile["arsenal"])
+    type_counts = {name: 0 for name in profile["arsenal"]}
+    # Warmup: mostly FB, still noisy enough for release / location panels.
+    for i in range(10):
+        ptype = "Fastball" if i < 7 else _pick_type(profile["arsenal"], type_counts)
         m = _sample_metrics(profile, ptype)
-        # Warmup locations a bit wilder
         m["pz"] = _gauss(2.4, 1.15, 2)
         m["px"] = _gauss(0.0, 1.05, 2)
         call = RNG.choice(["StrikeCalled", "BallCalled", "StrikeSwinging", "FoulBallNotFieldable"])
@@ -467,17 +508,20 @@ def build_bullpen(profile: dict, *, date: str, game: str) -> list[dict]:
                 call=call,
                 metrics=m,
                 game=game,
+                balls=0,
+                strikes=min(i % 3, 2),
                 pa=1,
                 pitchof=i + 1,
                 practice="Pitching",
                 session="Warmup",
-                time=f"10:0{i}:00.00",
+                time=f"10:{i:02d}:00.00",
             )
         )
+        type_counts[ptype] += 1
         n += 1
-    # Live competitive pens
-    for i in range(28):
-        ptype = _pick_type(profile["arsenal"])
+    # Live competitive pens — fill every pitch type past Stuff+/heatmap floors.
+    for i in range(n_live):
+        ptype = _pick_type(profile["arsenal"], type_counts)
         m = _sample_metrics(profile, ptype)
         call = RNG.choices(
             ["StrikeCalled", "BallCalled", "StrikeSwinging", "FoulBallNotFieldable"],
@@ -499,9 +543,10 @@ def build_bullpen(profile: dict, *, date: str, game: str) -> list[dict]:
                 pitchof=i + 1,
                 practice="Pitching",
                 session="Live",
-                time=f"10:{10 + i // 2:02d}:{(i * 11) % 60:02d}.00",
+                time=f"10:{15 + i // 2:02d}:{(i * 11) % 60:02d}.00",
             )
         )
+        type_counts[ptype] += 1
         n += 1
     return rows
 
@@ -511,19 +556,19 @@ def main() -> None:
     write_csv(
         OUT / "demo_game_rodriguez.csv",
         GAME_COLS,
-        build_game(RODRIGUEZ, date="2026-03-20", game="DEMO-GAME-001", n_pitches=48, tb="Top"),
+        build_game(RODRIGUEZ, date="2026-03-20", game="DEMO-GAME-001", n_pitches=110, tb="Top"),
     )
     RNG.seed(20260321)
     write_csv(
         OUT / "demo_bullpen_sanchez.csv",
         BP_COLS,
-        build_bullpen(SANCHEZ, date="2026-03-21", game="DEMO-BP-001"),
+        build_bullpen(SANCHEZ, date="2026-03-21", game="DEMO-BP-001", n_live=55),
     )
     RNG.seed(20260322)
     write_csv(
         OUT / "demo_game_sanchez.csv",
         GAME_COLS,
-        build_game(SANCHEZ, date="2026-03-22", game="DEMO-GAME-002", n_pitches=36, tb="Bottom"),
+        build_game(SANCHEZ, date="2026-03-22", game="DEMO-GAME-002", n_pitches=100, tb="Bottom"),
     )
 
 
