@@ -1,6 +1,19 @@
 # Dirtbags Data Team
 
-**Mission**: Bridge the gap between coaching ideas and technical execution by turning messy data into clean, usable tools—without adding friction to coaching.
+Long Beach State Baseball uses this Python pipeline to turn TrackMan pitch exports into reports for coaches.
+
+## Run the public demo
+
+From the repository root, generate sample reports for fictional pitchers Pablo Sanchez and Benny Rodriguez using Python 3.11.
+
+```bash
+python -m pip install -r requirements.txt
+python scripts/run_demo.py
+```
+
+Open the generated PDFs in `demo/output/`. The demo uses the CSV fixtures in `tests/fixtures/` and the example team configuration. It builds an isolated workspace under `demo/workspace/`.
+
+The [Synthetic demo workflow](https://github.com/anthonyricevuto3-lab/Dirtbags-Data-Team/actions/workflows/demo.yml) also runs the tests and uploads the reports as the `dirtbags-synthetic-demo-pdfs` artifact.
 
 ## Core Philosophy
 
@@ -54,38 +67,7 @@ For local use:
 2. Copy `.env.example` → `.env` for API credentials (if using bullpen import)
 3. Place Trackman CSVs in `Trackman CSVs/` (gitignored)
 
-### Synthetic demo (no real Trackman data)
-
-Prove the report pipeline with fictional players only (`Benny Rodriguez`, `Pablo Sanchez`):
-
-```bash
-pip install -r requirements.txt
-python scripts/run_demo.py
-```
-
-That script:
-
-- Uses only `tests/fixtures/*.csv` and `config/team.example.yaml`
-- Writes an isolated workspace under `demo/workspace/` (gitignored)
-- Copies sample PDFs to `demo/output/` (gitignored)
-- Never reads real `Trackman CSVs/`, `PlayerProfiles/`, `team.local.yaml`, or `active_roster.txt`
-
-On GitHub, the **Synthetic demo** Action runs the same script and uploads the PDFs as workflow artifacts (`Actions` → latest run → `dirtbags-synthetic-demo-pdfs`).
-
-## Quick Start
-
-### 🌐 Web Interface (Recommended - Easiest to Use)
-
-1. **Install dependencies**: `pip install -r requirements.txt`
-2. **Start web server**: 
-   - **Windows**: Double-click `START_WEB_APP.bat` or run `python web_app\app.py`
-   - **Mac/Linux**: Run `python web_app/app.py`
-3. **Open browser**: Go to `http://localhost:5000`
-4. **Upload CSV file**: Drag and drop your Trackman CSV, click "Generate Report"
-
-**No technical knowledge required!** Just drag, drop, and click.
-
-### 💻 Command Line Interface
+## Command-line tools
 
 1. **Install dependencies**: `pip install -r requirements.txt`
 2. **Validate your folder structure**: Run `python scripts/validate_structure.py <path>`
@@ -96,7 +78,6 @@ On GitHub, the **Synthetic demo** Action runs the same script and uploads the PD
 
 See [docs/QUICK_START.md](docs/QUICK_START.md) for more examples.
 See [docs/TRACKMAN_REPORT_PIPELINE.md](docs/TRACKMAN_REPORT_PIPELINE.md) for the complete automated pipeline guide.
-See [web_app/README.md](web_app/README.md) for web interface details.
 
 ## Project Structure
 
